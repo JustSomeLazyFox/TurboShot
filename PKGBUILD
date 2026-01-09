@@ -1,4 +1,4 @@
-Maintainer: Your Name <justsomelazyfox@example.com>
+# Maintainer: Just Some Lazy Fox <justsomelazyfox@gmail.com>
 pkgname=turboshot
 pkgver=1.0.0
 pkgrel=1
