@@ -1,0 +1,3 @@
+/home/melting/Programs/Cpp/TurboShot/build/CMakeFiles/turboshot.dir
+/home/melting/Programs/Cpp/TurboShot/build/CMakeFiles/edit_cache.dir
+/home/melting/Programs/Cpp/TurboShot/build/CMakeFiles/rebuild_cache.dir
