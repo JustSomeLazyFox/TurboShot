@@ -5,6 +5,7 @@
 #include <iostream>
 #include <string>
 #include <getopt.h>
+#include <giomm.h>
 
 #include "logger.h"
 
@@ -12,6 +13,25 @@ namespace fs = std::filesystem;
 
 std::string screenshotFileName;
 const std::string home = getenv("HOME");
+
+std::string replace_all_copy(std::string str, const std::string &from, const std::string &to)
+{
+    if (from.empty())
+        return str;
+
+    size_t start_pos = 0;
+    // Find the first occurrence
+    while ((start_pos = str.find(from, start_pos)) != std::string::npos)
+    {
+        // Apply the in-place replace on our local copy
+        str.replace(start_pos, from.length(), to);
+
+        // Advance the position past the replacement to avoid infinite loops
+        // (especially important if 'to' contains 'from')
+        start_pos += to.length();
+    }
+    return str;
+}
 
 class FullscreenOverlay : public Gtk::Window
 {
@@ -61,7 +81,15 @@ public:
         drag->signal_drag_end().connect([this](double x, double y)
                                         {
             perform_crop();
-            m_selecting = false; });
+            m_selecting = false; 
+
+            this->hide(); 
+
+            std::string satty_cmd = "satty --filename " + screenshotFileName +
+                                   " --output-filename " + replace_all_copy(screenshotFileName, "TurboShot_Screenshot", "TurboShot_Annotated_Screenshot") +
+                                   " --early-exit --copy-command : --focus-toggles-toolbars --disable-notifications " +
+                                   " --save-after-copy --actions-on-enter save-to-file --actions-on-escape exit";
+            launch_satty(satty_cmd); });
         m_drawing_area.add_controller(drag);
 
         auto controller = Gtk::EventControllerKey::create();
@@ -77,7 +105,7 @@ protected:
     {
         if (!m_image)
             return;
-        
+
         Gdk::Cairo::set_source_pixbuf(cr, m_image, 0, 0);
         cr->paint();
         cr->set_source_rgba(0.0, 0.0, 0.0, 0.3);
@@ -118,7 +146,7 @@ protected:
             m_image = Gdk::Pixbuf::create_subpixbuf(m_image, x, y, w, h);
             m_drawing_area.queue_draw();
             Logger::debug("Image cropped to: " + std::to_string(w) + "x" + std::to_string(h) + "px from coords <" + std::to_string(x) + "," + std::to_string(y) + ">");
-            
+
             try
             {
                 m_image->save(screenshotFileName, "png");
@@ -134,7 +162,58 @@ protected:
             {
                 Logger::error("Save failed: " + std::string(ex.what()));
             }
-            close();
+        }
+    }
+
+    void launch_satty(std::string cmd_str)
+    {
+        this->hide();
+
+        try
+        {
+            auto argv = Glib::shell_parse_argv(cmd_str);
+            auto subprocess = Gio::Subprocess::create(argv, Gio::Subprocess::Flags::NONE);
+
+            auto app = Gtk::Application::get_default();
+            app->hold();
+
+            subprocess->wait_async([subprocess, app](Glib::RefPtr<Gio::AsyncResult> &res)
+                                   {
+            try {
+                subprocess->wait_finish(res);
+                
+                if (subprocess->get_if_exited()) {
+                    int status = subprocess->get_exit_status();
+                    if (status == 0) {
+                        std::string outputFileName = replace_all_copy(screenshotFileName, "TurboShot_Screenshot", "TurboShot_Annotated_Screenshot");
+                        
+                        std::filesystem::path p(outputFileName);
+                        if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p) && std::filesystem::file_size(p) > 0) {
+                            Logger::success("Annotated screenshot saved to: " + outputFileName);
+                            system(("wl-copy -t image/png < " + outputFileName).c_str());
+                            Logger::info("Annotated screenshot copied to clipboard!");
+                            std::string notify = "notify-send -a 'TurboShot' -i '" + outputFileName +
+                                                 "' 'Screenshot Annotated' 'Saved and copied to clipboard!'";
+
+                            system(notify.c_str());
+                        } else {
+                            Logger::warn("User pressed Escape or cancelled. No annotated screenshot created.");
+                        }
+                    } else {
+                        Logger::warn("Satty process exited with status: " + std::to_string(status) + ". This is an unexpected behaviour");
+                    }
+                }
+            } catch (const Glib::Error& e) {
+                std::cerr << "Subprocess error: " << e.what() << std::endl;
+            }
+
+            app->release();
+            app->quit(); });
+        }
+        catch (const Glib::Error &e)
+        {
+            std::cerr << "Failed to launch Satty: " << e.what() << std::endl;
+            Gtk::Application::get_default()->quit();
         }
     }
 
@@ -165,24 +244,37 @@ std::string get_timestamp_filename()
     return ss.str();
 }
 
-enum class CaptureMode { AREA, FULLSCREEN, WINDOW };
+enum class CaptureMode
+{
+    AREA,
+    FULLSCREEN,
+    WINDOW
+};
 CaptureMode selectedMode = CaptureMode::AREA;
 
-int main(int argc, char *argv[]) {
+int main(int argc, char *argv[])
+{
     // 1. Basic C++ flag parsing
     static struct option long_options[] = {
         {"fullscreen", no_argument, 0, 'f'},
-        {"window",     no_argument, 0, 'w'},
-        {"area",       no_argument, 0, 'a'},
-        {0, 0, 0, 0}
-    };
+        {"window", no_argument, 0, 'w'},
+        {"area", no_argument, 0, 'a'},
+        {0, 0, 0, 0}};
 
     int c;
-    while ((c = getopt_long(argc, argv, "fwa", long_options, nullptr)) != -1) {
-        switch (c) {
-            case 'f': selectedMode = CaptureMode::FULLSCREEN; break;
-            case 'w': selectedMode = CaptureMode::WINDOW;     break;
-            case 'a': selectedMode = CaptureMode::AREA;       break;
+    while ((c = getopt_long(argc, argv, "fwa", long_options, nullptr)) != -1)
+    {
+        switch (c)
+        {
+        case 'f':
+            selectedMode = CaptureMode::FULLSCREEN;
+            break;
+        case 'w':
+            selectedMode = CaptureMode::WINDOW;
+            break;
+        case 'a':
+            selectedMode = CaptureMode::AREA;
+            break;
         }
     }
 
@@ -196,7 +288,31 @@ int main(int argc, char *argv[]) {
         system(("grim " + screenshotFileName).c_str());
         system(("wl-copy -t image/png < " + screenshotFileName).c_str());
         system(("notify-send -a 'TurboShot' -i '" + screenshotFileName +
-                "' 'Screenshot Captured' 'Saved and copied to clipboard!'").c_str());
+                "' 'Screenshot Captured' 'Saved and copied to clipboard!'")
+                   .c_str());
+
+        std::string outputFileName = replace_all_copy(screenshotFileName, "TurboShot_Screenshot", "TurboShot_Annotated_Screenshot");
+
+        std::string satty_cmd = "satty --filename " + screenshotFileName +
+                               " --output-filename " + outputFileName +
+                               " --early-exit --copy-command : --focus-toggles-toolbars --disable-notifications " +
+                               " --save-after-copy --actions-on-enter save-to-file --actions-on-escape exit";
+        system(satty_cmd.c_str());
+
+        std::filesystem::path p(outputFileName);
+
+        if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p) && std::filesystem::file_size(p) > 0) {
+            Logger::success("Screenshot saved to: " + outputFileName);
+            system(("wl-copy -t image/png < " + outputFileName).c_str());
+            Logger::info("Annotated screenshot copied to clipboard!");
+            std::string notify = "notify-send -a 'TurboShot' -i '" + outputFileName +
+                                 "' 'Screenshot Annotated' 'Saved and copied to clipboard!'";
+
+            system(notify.c_str());
+        } else {
+            Logger::warn("User pressed Escape or cancelled. No annotated screenshot created.");
+        }
+            
         exit(0);
     }
     else if (selectedMode == CaptureMode::WINDOW)
@@ -204,10 +320,33 @@ int main(int argc, char *argv[]) {
         system(("grim -g \"$(hyprctl activewindow -j | jq -r '.at[0],.at[1],.size[0],.size[1]' | paste -sd ' ' - | awk '{print $1 \",\" $2 \" \" $3 \"x\" $4}')\" " + screenshotFileName).c_str());
         system(("wl-copy -t image/png < " + screenshotFileName).c_str());
         system(("notify-send -a 'TurboShot' -i '" + screenshotFileName +
-                "' 'Screenshot Captured' 'Saved and copied to clipboard!'").c_str());
+                "' 'Screenshot Captured' 'Saved and copied to clipboard!'")
+                   .c_str());
+
+        std::string outputFileName = replace_all_copy(screenshotFileName, "TurboShot_Screenshot", "TurboShot_Annotated_Screenshot");
+
+        std::string satty_cmd = "satty --filename " + screenshotFileName +
+                               " --output-filename " + outputFileName +
+                               " --early-exit --copy-command : --focus-toggles-toolbars --disable-notifications " +
+                               " --save-after-copy --actions-on-enter save-to-file --actions-on-escape exit";
+        system(satty_cmd.c_str());
+
+        std::filesystem::path p(outputFileName);
+
+        if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p) && std::filesystem::file_size(p) > 0) {
+            Logger::success("Screenshot saved to: " + outputFileName);
+            system(("wl-copy -t image/png < " + outputFileName).c_str());
+            Logger::info("Annotated screenshot copied to clipboard!");
+            std::string notify = "notify-send -a 'TurboShot' -i '" + outputFileName +
+                                 "' 'Screenshot Annotated' 'Saved and copied to clipboard!'";
+
+            system(notify.c_str());
+        } else {
+            Logger::warn("User pressed Escape or cancelled. No annotated screenshot created.");
+        }
         exit(0);
     }
 
-    auto app = Gtk::Application::create("moe.nyarch.turboshot");
+    auto app = Gtk::Application::create("com.justsomelazyfox.turboshot");
     return app->make_window_and_run<FullscreenOverlay>(argc, argv);
 }
